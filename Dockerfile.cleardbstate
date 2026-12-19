@@ -1,0 +1,34 @@
+FROM debian:bookworm AS builder
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential git wget pkg-config ca-certificates \
+        libzmq3-dev libgflags-dev libsnappy-dev zlib1g-dev \
+        libbz2-dev libzstd-dev liblz4-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV GOLANG_VERSION=go1.25.4
+ENV ROCKSDB_VERSION=v9.10.0
+ENV GOPATH=/go
+ENV PATH=/opt/go/bin:/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ENV CGO_CFLAGS="-I/opt/rocksdb/include"
+ENV CGO_LDFLAGS="-L/opt/rocksdb -ldl -lrocksdb -lstdc++ -lm -lz -lbz2 -lsnappy -llz4 -lzstd"
+
+RUN cd /opt && wget -q https://dl.google.com/go/${GOLANG_VERSION}.linux-amd64.tar.gz \
+    && tar xf ${GOLANG_VERSION}.linux-amd64.tar.gz && rm ${GOLANG_VERSION}.linux-amd64.tar.gz
+
+RUN cd /opt && git clone -b ${ROCKSDB_VERSION} --depth 1 https://github.com/facebook/rocksdb.git \
+    && cd rocksdb && CFLAGS=-fPIC CXXFLAGS=-fPIC PORTABLE=1 DISABLE_WARNING_AS_ERROR=1 \
+       make -j"$(nproc)" release
+
+WORKDIR /src
+COPY . /src
+RUN go mod download \
+    && go build -o /cleardbstate -ldflags="-s -w" ./cmd/cleardbstate
+
+FROM debian:bookworm-slim
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libsnappy1v5 libzstd1 liblz4-1 libbz2-1.0 zlib1g libgflags2.2 libstdc++6 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /cleardbstate /cleardbstate
+ENTRYPOINT ["/cleardbstate"]
